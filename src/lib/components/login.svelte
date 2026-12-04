@@ -4,7 +4,7 @@
 	import { toast } from 'svelte-sonner';
 	import type { MsalAuth } from '$lib/msal-auth';
 
-	let { msalAuth, origin }: { msalAuth: MsalAuth; origin: string } = $props();
+	let { msalAuth, customerId }: { msalAuth: MsalAuth; customerId: string } = $props();
 
 	let loading = $state(false);
 
@@ -12,8 +12,8 @@
 		loading = true;
 		try {
 			// Azure AD only allows the bare site URL as redirect URI, so stash the
-			// customer origin here and recover it from sessionStorage after the redirect.
-			sessionStorage.setItem('msal_origin', origin);
+			// customer ID here and recover it from sessionStorage after the redirect.
+			sessionStorage.setItem('msal_customer_id', customerId);
 			await msalAuth.login();
 		} catch (error) {
 			console.error(error);
