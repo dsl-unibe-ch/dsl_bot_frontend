@@ -5,17 +5,18 @@ const msalConfig = customerConfig.bnf.msal;
 if (!msalConfig) throw new Error('BNF MSAL configuration is required for this test');
 
 const { clientId, tenantId } = msalConfig;
-const customerUrl = 'https://customer.example';
 
 function encodeTokenPart(value: object): string {
 	return Buffer.from(JSON.stringify(value)).toString('base64url');
 }
 
-test('processes the Microsoft callback before restoring the customer URL', async ({ page }) => {
+test('processes the Microsoft callback before restoring the customer_id', async ({ page }) => {
 	let tokenRequested = false;
 	let loginNonce = '';
 
+	const requestedCustomerIds: (string | null)[] = [];
 	await page.route('https://api.test/initialize-agent**', async (route) => {
+		requestedCustomerIds.push(new URL(route.request().url()).searchParams.get('customer_id'));
 		await route.fulfill({ json: { customer_name: 'bnf' } });
 	});
 
@@ -89,12 +90,15 @@ test('processes the Microsoft callback before restoring the customer URL', async
 		await route.fallback();
 	});
 
-	await page.goto(`/?url=${encodeURIComponent(customerUrl)}`);
+	await page.goto('/?customer_id=bnf');
 	await page.getByRole('button', { name: 'Akzeptieren' }).click();
 	await page.getByRole('button', { name: 'Mit Microsoft anmelden' }).click();
 
 	await expect(page.getByPlaceholder('Nachricht eingeben...')).toBeVisible();
 	expect(tokenRequested).toBe(true);
-	await expect.poll(() => new URL(page.url()).searchParams.get('url')).toBe(customerUrl);
+	await expect.poll(() => new URL(page.url()).searchParams.get('customer_id')).toBe('bnf');
+	// Both the first load and the post-login reload resolve the customer by ID.
+	expect(requestedCustomerIds.length).toBeGreaterThanOrEqual(2);
+	expect(requestedCustomerIds.every((id) => id === 'bnf')).toBe(true);
 	await expect(page.getByRole('button', { name: 'Mit Microsoft anmelden' })).toBeHidden();
 });

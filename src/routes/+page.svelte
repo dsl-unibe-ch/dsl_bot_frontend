@@ -13,7 +13,7 @@
 	import { marked } from 'marked';
 	import { fade, fly, slide } from 'svelte/transition';
 	import { page } from '$app/state';
-	import { CustomerConfig } from '$lib/customer-config';
+	import { CustomerConfig, CustomerInitError } from '$lib/customer-config';
 	import type { MsalAuth } from '$lib/msal-auth';
 	import Login from '$lib/components/login.svelte';
 	import { building } from '$app/environment';
@@ -26,13 +26,14 @@
 	let qVal = $state('');
 
 	let locked = $state(false);
-	let origin = $state(building ? '' : page.url.searchParams.get('url') || '');
+	let customerId = $state(building ? '' : page.url.searchParams.get('customer_id') || '');
+	let initError: CustomerInitError | null = $state(null);
 	let initialized = $state(false);
 	let customerName = $state('');
 	let customerConfig: CustomerConfig | null = $state(null);
 	let msalAuth: MsalAuth | null = $state(null);
 	let authenticated = $state(false);
-	let restoreOriginInUrl = false;
+	let restoreCustomerIdInUrl = false;
 
 	onMount(async () => {
 		const qEl = document.querySelector('textarea');
@@ -42,19 +43,20 @@
 				input: () => qVal
 			});
 		}
-		if (!origin) {
-			// Returning from the MSAL redirect drops the ?url= param since Azure AD only
+		// Origin URLs no longer identify customers; drop any value left by an older version.
+		sessionStorage.removeItem('msal_origin');
+		if (!customerId) {
+			// Returning from the MSAL redirect drops the ?customer_id= param since Azure AD only
 			// allows the bare site URL to be registered. Recover the value now, but keep
 			// the authentication response in the URL until MSAL has processed it.
-			const storedOrigin = sessionStorage.getItem('msal_origin');
-			if (storedOrigin) {
-				origin = storedOrigin;
-				restoreOriginInUrl = true;
+			const storedCustomerId = sessionStorage.getItem('msal_customer_id');
+			if (storedCustomerId) {
+				customerId = storedCustomerId;
+				restoreCustomerIdInUrl = true;
 			}
 		}
-		console.log('Origin:', origin);
 		try {
-			customerConfig = await CustomerConfig.init(origin);
+			customerConfig = await CustomerConfig.init(customerId);
 			customerName = customerConfig.customerName;
 			if (customerConfig.auth) {
 				msalAuth = customerConfig.createMsalAuth();
@@ -63,25 +65,29 @@
 			} else {
 				authenticated = true;
 			}
-			if (restoreOriginInUrl) {
-				sessionStorage.removeItem('msal_origin');
+			if (restoreCustomerIdInUrl) {
+				sessionStorage.removeItem('msal_customer_id');
 				history.replaceState(
 					null,
 					'',
-					`${window.location.pathname}?url=${encodeURIComponent(origin)}`
+					`${window.location.pathname}?customer_id=${encodeURIComponent(customerId)}`
 				);
 			}
 			initialized = true;
 		} catch (error) {
 			console.error(error);
+			initError =
+				error instanceof CustomerInitError
+					? error
+					: new CustomerInitError(customerId, null, String(error));
 		}
 	});
 
 	const signOut = async () => {
 		if (!msalAuth) return;
 		try {
-			// Stash origin so it survives the logout redirect the same way login does.
-			sessionStorage.setItem('msal_origin', origin);
+			// Stash the customer ID so it survives the logout redirect the same way login does.
+			sessionStorage.setItem('msal_customer_id', customerId);
 			await msalAuth.logout();
 		} catch (error) {
 			console.error(error);
@@ -98,8 +104,7 @@
 			},
 			body: JSON.stringify({
 				rating,
-				comments,
-				origin
+				comments
 			})
 		});
 		if (response.ok) {
@@ -139,7 +144,7 @@
 			headers: {
 				'Content-Type': 'application/json'
 			},
-			body: JSON.stringify({ text: qVal, origin })
+			body: JSON.stringify({ text: qVal })
 		});
 		messages = [
 			...messages,
@@ -268,7 +273,7 @@
 <div class="flex flex-col items-center justify-center gap-4 p-4">
 	{#if initialized}
 		{#if customerConfig?.auth && !authenticated && msalAuth}
-			<Login {msalAuth} {origin} />
+			<Login {msalAuth} {customerId} />
 		{:else}
 			{#if messages.length === 0}
 				<p class="p-4 text-gray-500" in:fly|global={{ x: 800 }} out:fade>
@@ -449,6 +454,35 @@
 				> entwickelt.
 			</p>
 		{/if}
+	{:else if initError}
+		<div class="flex max-w-2xl flex-col gap-3" role="alert" data-testid="customer-init-error">
+			<p>
+				Entschuldigung, der Kunde konnte nicht ermittelt werden. Bitte kontaktieren Sie den Support
+				unter <a href="mailto:kb-support.dsl@unibe.ch">kb-support.dsl@unibe.ch</a> und fügen Sie die Fehlerdetails
+				unten bei.
+			</p>
+			<details class="rounded border p-3 text-sm">
+				<summary class="cursor-pointer">Fehlerdetails</summary>
+				<pre
+					class="mt-2 overflow-x-auto whitespace-pre-wrap"
+					data-testid="customer-init-error-report">{initError.toReport()}</pre>
+				<Button
+					variant="outline"
+					size="sm"
+					class="mt-2"
+					onclick={async () => {
+						try {
+							await navigator.clipboard.writeText(initError?.toReport() ?? '');
+							toast.success('Fehlerdetails kopiert.');
+						} catch {
+							toast.error('Kopieren fehlgeschlagen. Bitte markieren und manuell kopieren.');
+						}
+					}}
+				>
+					Fehlerdetails kopieren
+				</Button>
+			</details>
+		</div>
 	{:else}
 		<p>
 			Der Chatbot ist derzeit nicht verfügbar. Bitte versuchen Sie es später erneut. Kontaktieren
